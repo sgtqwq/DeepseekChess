@@ -1,7 +1,9 @@
 #include "search.h"
 
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -9,8 +11,33 @@
 
 std::atomic<bool> g_stop{false};
 std::mutex g_out;
+int g_generation = 0;
 
 namespace {
+
+int64_t g_nodes = 0;
+int64_t g_startMs = 0;
+int64_t g_timeLimitMs = 0;
+int64_t g_lastInfoMs = 0;
+
+int64_t nowMs() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void trace(const char* fmt, ...) {
+  if (!std::getenv("DEEPSEEK_TRACE"))
+    return;
+  FILE* f = std::fopen("search_trace.log", "a");
+  if (!f)
+    return;
+  va_list ap;
+  va_start(ap, fmt);
+  std::vfprintf(f, fmt, ap);
+  va_end(ap);
+  std::fprintf(f, " time=%lld\n", (long long)(nowMs() - g_startMs));
+  std::fclose(f);
+}
 
 constexpr int MATE = 100000;
 constexpr int MAX_PLY = 64;
@@ -127,14 +154,6 @@ constexpr int PST_EG[PIECE_TYPE_NB][64] = {
      -53, -34, -21, -11, -28, -14, -24, -43 },
 };
 
-int64_t g_nodes = 0;
-int64_t g_startMs = 0;
-
-int64_t nowMs() {
-  using namespace std::chrono;
-  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
 // Tapered material + piece-square evaluation from white's perspective,
 // returned from the side-to-move perspective.
 int evaluate(const Position& pos) {
@@ -171,15 +190,22 @@ int orderValue(const Position& pos, Move m) {
 }
 
 void orderMoves(const Position& pos, MoveList& ml) {
+  if (ml.size < 2)
+    return;
+  int key[256];
+  for (int i = 0; i < ml.size; ++i)
+    key[i] = orderValue(pos, ml[i]);
   for (int i = 1; i < ml.size; ++i) {
     Move m = ml[i];
-    const int v = orderValue(pos, m);
+    const int v = key[i];
     int j = i - 1;
-    while (j >= 0 && orderValue(pos, ml[j]) < v) {
+    while (j >= 0 && key[j] < v) {
       ml[j + 1] = ml[j];
+      key[j + 1] = key[j];
       --j;
     }
     ml[j + 1] = m;
+    key[j + 1] = v;
   }
 }
 
@@ -190,8 +216,21 @@ struct PV {
 
 int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
   pv.len = 0;
-  if ((++g_nodes & 2047) == 0 && g_stop.load(std::memory_order_relaxed))
+  if (g_stop.load(std::memory_order_relaxed))
     return 0;
+  if ((++g_nodes & 255) == 0 && g_timeLimitMs > 0 &&
+      nowMs() - g_startMs >= g_timeLimitMs) {
+    g_stop.store(true, std::memory_order_relaxed);
+    return 0;
+  }
+  if ((g_nodes & ((1 << 20) - 1)) == 0 && std::getenv("DEEPSEEK_TRACE")) {
+    FILE* f = std::fopen("search_trace.log", "a");
+    if (f) {
+      std::fprintf(f, "nodes=%lld time=%lld depth=%d ply=%d\n", (long long)g_nodes,
+                   (long long)(nowMs() - g_startMs), depth, ply);
+      std::fclose(f);
+    }
+  }
 
   MoveList ml;
   generateLegalMoves(pos, ml);
@@ -235,6 +274,7 @@ std::string scoreStr(int s) {
 }
 
 void rootSearch(Position& pos, int maxDepth, int64_t timeLimit, SearchResult& out) {
+  trace("rootSearch enter");
   MoveList ml;
   generateLegalMoves(pos, ml);
   if (ml.size == 0) {
@@ -266,6 +306,11 @@ void rootSearch(Position& pos, int maxDepth, int64_t timeLimit, SearchResult& ou
         completed = false;
         break;
       }
+      if (timeLimit > 0 && nowMs() - g_startMs >= timeLimit) {
+        g_stop.store(true, std::memory_order_relaxed);
+        completed = false;
+        break;
+      }
       pos.makeMove(ml[i]);
       PV childPv;
       const int s = -negamax(pos, d - 1, -beta, -alpha, 1, childPv);
@@ -282,25 +327,25 @@ void rootSearch(Position& pos, int maxDepth, int64_t timeLimit, SearchResult& ou
         alpha = score;
       if (alpha >= beta)
         break;
-      if (timeLimit > 0 && nowMs() - g_startMs >= timeLimit) {
-        g_stop.store(true, std::memory_order_relaxed);
-        completed = false;
-        break;
-      }
     }
     if (!completed)
       break;
     bestScore = score;
+    trace("iter d=%d score=%d", d, bestScore);
 
     const int64_t elapsed = nowMs() - g_startMs;
-    std::lock_guard<std::mutex> lk(g_out);
-    std::printf("info depth %d score %s nodes %lld time %lld nps %lld pv ", d,
-                scoreStr(bestScore).c_str(), (long long)g_nodes, (long long)elapsed,
-                (long long)(elapsed > 0 ? g_nodes * 1000 / elapsed : 0));
-    for (int i = 0; i < rootPv.len; ++i)
-      std::printf("%s ", toUci(rootPv.line[i]).c_str());
-    std::printf("\n");
-    std::fflush(stdout);
+    const int64_t sinceLast = elapsed - g_lastInfoMs;
+    if (sinceLast >= 30 || g_lastInfoMs == 0) {
+      std::lock_guard<std::mutex> lk(g_out);
+      std::printf("info depth %d score %s nodes %lld time %lld nps %lld pv ", d,
+                  scoreStr(bestScore).c_str(), (long long)g_nodes, (long long)elapsed,
+                  (long long)(elapsed > 0 ? g_nodes * 1000 / elapsed : 0));
+      for (int i = 0; i < rootPv.len; ++i)
+        std::printf("%s ", toUci(rootPv.line[i]).c_str());
+      std::printf("\n");
+      std::fflush(stdout);
+      g_lastInfoMs = elapsed;
+    }
 
     if (g_stop.load(std::memory_order_relaxed))
       break;
@@ -319,18 +364,19 @@ void rootSearch(Position& pos, int maxDepth, int64_t timeLimit, SearchResult& ou
 void searchPosition(Position& pos, const SearchLimits& lim, SearchResult& out) {
   g_nodes = 0;
   g_startMs = nowMs();
+  g_lastInfoMs = 0;
 
   const int maxDepth = lim.depth > 0 ? lim.depth : MAX_PLY;
-  int64_t timeLimit = 0;
+  g_timeLimitMs = 0;
   if (!lim.infinite) {
     if (lim.movetime > 0)
-      timeLimit = lim.movetime;
+      g_timeLimitMs = lim.movetime;
     else if (lim.wtime > 0 || lim.btime > 0) {
       const int64_t t = pos.sideToMove() == WHITE ? lim.wtime : lim.btime;
       const int64_t inc = pos.sideToMove() == WHITE ? lim.winc : lim.binc;
-      timeLimit = t / 40 + inc;
+      g_timeLimitMs = t / 40 + inc;
     }
   }
 
-  rootSearch(pos, maxDepth, timeLimit, out);
+  rootSearch(pos, maxDepth, g_timeLimitMs, out);
 }

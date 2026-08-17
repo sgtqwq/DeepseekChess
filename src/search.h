@@ -24,5 +24,6 @@ struct SearchResult {
 
 extern std::atomic<bool> g_stop;
 extern std::mutex g_out;
+extern int g_generation;
 
 void searchPosition(Position& pos, const SearchLimits& lim, SearchResult& out);

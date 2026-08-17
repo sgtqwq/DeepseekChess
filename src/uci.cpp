@@ -1,9 +1,15 @@
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "attacks.h"
 #include "movegen.h"
@@ -73,10 +79,16 @@ std::vector<std::string> tokenize(const std::string& line) {
 int64_t parseMs(const std::string& s) { return std::strtoll(s.c_str(), nullptr, 10); }
 
 void searchWorker() {
+  const int myGen = g_generation;
   g_result = SearchResult{};
   searchPosition(g_pos, g_lim, g_result);
+  if (myGen != g_generation)
+    return;
   std::lock_guard<std::mutex> lk(g_out);
-  std::printf("bestmove %s\n", toUci(g_result.best).c_str());
+  if (g_result.best == Move())
+    std::printf("bestmove 0000\n");
+  else
+    std::printf("bestmove %s\n", toUci(g_result.best).c_str());
   std::fflush(stdout);
 }
 
@@ -92,8 +104,19 @@ int main(int argc, char** argv) {
   g_pos.setFen(START_FEN);
   setbuf(stdout, nullptr);
 
+  std::ofstream cmdLog;
+  if (const char* logPath = std::getenv("DEEPSEEK_LOG")) {
+    cmdLog.open(logPath, std::ios::app);
+    cmdLog << "=== engine start pid=" << (long long)GetCurrentProcessId() << "\n";
+  }
+
   std::string line;
   while (std::getline(std::cin, line)) {
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count();
+    if (cmdLog.is_open())
+      cmdLog << "[" << now << "] " << line << "\n";
     const std::vector<std::string> toks = tokenize(line);
     if (toks.empty())
       continue;
@@ -150,8 +173,10 @@ int main(int argc, char** argv) {
           g_lim.binc = parseMs(toks[++i]);
         }
       }
-      g_stop = false;
+      ++g_generation;
+      g_stop = true;
       waitForSearch();
+      g_stop = false;
       g_thread = std::thread(searchWorker);
     } else if (cmd == "stop") {
       g_stop = true;
