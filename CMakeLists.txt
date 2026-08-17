@@ -26,6 +26,14 @@ add_executable(perft src/main.cpp)
 target_include_directories(perft PRIVATE tests)
 target_link_libraries(perft PRIVATE chess)
 
+add_library(search src/search.cpp)
+target_include_directories(search PUBLIC src)
+target_link_libraries(search PRIVATE chess)
+
+add_executable(deepseek src/uci.cpp)
+target_include_directories(deepseek PRIVATE src)
+target_link_libraries(deepseek PRIVATE search)
+
 enable_testing()
 add_test(NAME perft_suite COMMAND perft --quick)
 
