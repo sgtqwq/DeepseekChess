@@ -214,6 +214,66 @@ struct PV {
   int len = 0;
 };
 
+// Capture/promotion-only tactical search to see through the horizon.
+// In check all legal moves are searched, otherwise only captures/promotions.
+int quiescence(Position& pos, int alpha, int beta, int ply, PV& pv) {
+  pv.len = 0;
+  if (g_stop.load(std::memory_order_relaxed))
+    return 0;
+  if ((++g_nodes & 255) == 0 && g_timeLimitMs > 0 &&
+      nowMs() - g_startMs >= g_timeLimitMs) {
+    g_stop.store(true, std::memory_order_relaxed);
+    return 0;
+  }
+  if (ply >= MAX_PLY)
+    return evaluate(pos);
+
+  const bool inCheck = pos.inCheck();
+  MoveList ml;
+  generateLegalMoves(pos, ml);
+  if (ml.size == 0)
+    return inCheck ? -MATE + ply : 0;
+
+  int best = -INF;
+  if (!inCheck) {
+    best = evaluate(pos);
+    if (best >= beta)
+      return best;
+    if (best > alpha)
+      alpha = best;
+  }
+
+  int n = 0;
+  for (int i = 0; i < ml.size; ++i) {
+    const Move m = ml[i];
+    if (inCheck || pos.pieceOn(m.to()) != NO_PIECE || m.flag() == Move::PROMOTION)
+      ml[n++] = m;
+  }
+  ml.size = n;
+  orderMoves(pos, ml);
+
+  PV bestPv;
+  for (int i = 0; i < ml.size; ++i) {
+    pos.makeMove(ml[i]);
+    PV childPv;
+    const int s = -quiescence(pos, -beta, -alpha, ply + 1, childPv);
+    pos.unmakeMove(ml[i]);
+
+    if (s > best) {
+      best = s;
+      bestPv.len = childPv.len + 1;
+      bestPv.line[0] = ml[i];
+      std::memcpy(bestPv.line + 1, childPv.line, childPv.len * sizeof(Move));
+    }
+    if (best > alpha)
+      alpha = best;
+    if (alpha >= beta)
+      break;
+  }
+  pv = bestPv;
+  return best;
+}
+
 int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
   pv.len = 0;
   if (g_stop.load(std::memory_order_relaxed))
@@ -238,7 +298,7 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
     return pos.inCheck() ? -MATE + ply : 0;
 
   if (depth <= 0)
-    return evaluate(pos);
+    return quiescence(pos, alpha, beta, ply, pv);
 
   orderMoves(pos, ml);
 
