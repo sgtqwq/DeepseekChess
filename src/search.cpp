@@ -8,10 +8,12 @@
 #include <string>
 
 #include "movegen.h"
+#include "tt.h"
 
 std::atomic<bool> g_stop{false};
 std::mutex g_out;
 int g_generation = 0;
+TranspositionTable g_tt;
 
 namespace {
 
@@ -189,12 +191,12 @@ int orderValue(const Position& pos, Move m) {
   return 100000 + 100 * MG_VALUE[typeOf(victim)] - MG_VALUE[typeOf(pos.pieceOn(m.from()))];
 }
 
-void orderMoves(const Position& pos, MoveList& ml) {
+void orderMoves(const Position& pos, MoveList& ml, Move ttMove = Move()) {
   if (ml.size < 2)
     return;
   int key[256];
   for (int i = 0; i < ml.size; ++i)
-    key[i] = orderValue(pos, ml[i]);
+    key[i] = (ml[i] == ttMove) ? 400000 : orderValue(pos, ml[i]);
   for (int i = 1; i < ml.size; ++i) {
     Move m = ml[i];
     const int v = key[i];
@@ -220,7 +222,7 @@ int quiescence(Position& pos, int alpha, int beta, int ply, PV& pv) {
   pv.len = 0;
   if (g_stop.load(std::memory_order_relaxed))
     return 0;
-  if ((++g_nodes & 255) == 0 && g_timeLimitMs > 0 &&
+  if ((++g_nodes & 1023) == 0 && g_timeLimitMs > 0 &&
       nowMs() - g_startMs >= g_timeLimitMs) {
     g_stop.store(true, std::memory_order_relaxed);
     return 0;
@@ -278,7 +280,7 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
   pv.len = 0;
   if (g_stop.load(std::memory_order_relaxed))
     return 0;
-  if ((++g_nodes & 255) == 0 && g_timeLimitMs > 0 &&
+  if ((++g_nodes & 1023) == 0 && g_timeLimitMs > 0 &&
       nowMs() - g_startMs >= g_timeLimitMs) {
     g_stop.store(true, std::memory_order_relaxed);
     return 0;
@@ -292,6 +294,28 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
     }
   }
 
+  const int alphaOrig = alpha;
+  Move ttMove;
+  if (g_tt.size()) {
+    int ttScore;
+    int ttDepth;
+    uint8_t ttBound;
+    if (g_tt.probe(pos.key(), ttMove, ttScore, ttDepth, ttBound)) {
+      if (ttScore >= MATE - MAX_PLY)
+        ttScore -= ply;
+      else if (ttScore <= -MATE + MAX_PLY)
+        ttScore += ply;
+      if (ttDepth >= depth) {
+        if (ttBound == TranspositionTable::BOUND_EXACT)
+          return ttScore;
+        if (ttBound == TranspositionTable::BOUND_LOWER && ttScore >= beta)
+          return ttScore;
+        if (ttBound == TranspositionTable::BOUND_UPPER && ttScore <= alpha)
+          return ttScore;
+      }
+    }
+  }
+
   MoveList ml;
   generateLegalMoves(pos, ml);
   if (ml.size == 0)
@@ -300,7 +324,7 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
   if (depth <= 0)
     return quiescence(pos, alpha, beta, ply, pv);
 
-  orderMoves(pos, ml);
+  orderMoves(pos, ml, ttMove);
 
   int best = -INF;
   PV bestPv;
@@ -322,6 +346,20 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
       break;
   }
   pv = bestPv;
+
+  if (!g_stop.load(std::memory_order_relaxed) && g_tt.size()) {
+    uint8_t bound = TranspositionTable::BOUND_EXACT;
+    if (best <= alphaOrig)
+      bound = TranspositionTable::BOUND_UPPER;
+    else if (best >= beta)
+      bound = TranspositionTable::BOUND_LOWER;
+    int stored = best;
+    if (stored >= MATE - MAX_PLY)
+      stored += ply;
+    else if (stored <= -MATE + MAX_PLY)
+      stored -= ply;
+    g_tt.store(pos.key(), bestPv.line[0], stored, depth, bound);
+  }
   return best;
 }
 
@@ -420,6 +458,8 @@ void rootSearch(Position& pos, int maxDepth, int64_t timeLimit, SearchResult& ou
 }
 
 }  // namespace
+
+void ttClear() { g_tt.clear(); }
 
 void searchPosition(Position& pos, const SearchLimits& lim, SearchResult& out) {
   g_nodes = 0;

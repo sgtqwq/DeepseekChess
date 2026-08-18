@@ -26,7 +26,7 @@ add_executable(perft src/main.cpp)
 target_include_directories(perft PRIVATE tests)
 target_link_libraries(perft PRIVATE chess)
 
-add_library(search src/search.cpp)
+add_library(search src/search.cpp src/tt.cpp)
 target_include_directories(search PUBLIC src)
 target_link_libraries(search PRIVATE chess)
 

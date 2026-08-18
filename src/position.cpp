@@ -7,6 +7,32 @@
 
 namespace {
 
+// Zobrist hashing. Keys are generated deterministically so that behaviour is
+// reproducible across runs.
+uint64_t g_rngState = 0x9E3779B97F4A7C15ULL;
+uint64_t nextZobrist() {
+  uint64_t z = (g_rngState += 0x9E3779B97F4A7C15ULL);
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31);
+}
+
+uint64_t ZobristPiece[PIECE_NB][64];
+uint64_t ZobristSide;
+uint64_t ZobristCastle[16];
+uint64_t ZobristEp[8];
+const bool zobristReady = [] {
+  for (int p = 1; p < PIECE_NB; ++p)
+    for (int s = 0; s < 64; ++s)
+      ZobristPiece[p][s] = nextZobrist();
+  ZobristSide = nextZobrist();
+  for (int c = 0; c < 16; ++c)
+    ZobristCastle[c] = nextZobrist();
+  for (int f = 0; f < 8; ++f)
+    ZobristEp[f] = nextZobrist();
+  return true;
+}();
+
 // Castling rights that survive a move involving the given square:
 // king start squares clear both rights for that color, rook squares clear
 // one, everything else changes nothing.
@@ -118,6 +144,16 @@ void Position::setFen(const std::string& fen) {
     halfmoveClock_ = std::stoi(rest);
   if (iss >> rest)
     fullmoveNumber_ = std::stoi(rest);
+
+  key_ = 0;
+  for (int s = 0; s < 64; ++s)
+    if (board_[s] != NO_PIECE)
+      key_ ^= ZobristPiece[board_[s]][s];
+  if (stm_ == BLACK)
+    key_ ^= ZobristSide;
+  key_ ^= ZobristCastle[castling_];
+  if (ep_ != SQ_NONE)
+    key_ ^= ZobristEp[bb::fileOf(ep_)];
 }
 
 std::string Position::fen() const {
@@ -188,18 +224,23 @@ void Position::makeMove(Move m) {
   const Square from = m.from(), to = m.to();
   const Color us = stm_, them = opposite(us);
   const Piece pc = board_[from];
+  Piece captured = NO_PIECE;
+  Square capSq = SQ_NONE;
+  uint64_t delta = 0;
 
   if (m.flag() == Move::EN_PASSANT) {
     // The captured pawn sits on the same rank as the capturing pawn.
-    const Square capSq = Square((from & ~7) | (to & 7));
-    st.captured = board_[capSq];
-    removePiece(capSq, board_[capSq]);
+    capSq = Square((from & ~7) | (to & 7));
+    captured = board_[capSq];
+    removePiece(capSq, captured);
   } else {
-    st.captured = board_[to];
-    if (board_[to] != NO_PIECE)
-      removePiece(to, board_[to]);
+    captured = board_[to];
+    if (captured != NO_PIECE)
+      removePiece(to, captured);
   }
+  st.captured = captured;
 
+  Piece newToPiece = pc;
   if (m.flag() == Move::CASTLE) {
     removePiece(from, pc);
     addPiece(to, pc);
@@ -209,21 +250,36 @@ void Position::makeMove(Move m) {
     const Piece rook = board_[rFrom];
     removePiece(rFrom, rook);
     addPiece(rTo, rook);
+    delta ^= ZobristPiece[rook][rFrom] ^ ZobristPiece[rook][rTo];
   } else {
     removePiece(from, pc);
-    if (m.flag() == Move::PROMOTION)
-      addPiece(to, makePiece(us, m.promotionType()));
-    else
+    if (m.flag() == Move::PROMOTION) {
+      newToPiece = makePiece(us, m.promotionType());
+      addPiece(to, newToPiece);
+    } else {
       addPiece(to, pc);
+    }
   }
 
-  castling_ &= CASTLE_MASK[from] & CASTLE_MASK[to];
+  const int newCastling = castling_ & CASTLE_MASK[from] & CASTLE_MASK[to];
+  delta ^= ZobristCastle[castling_] ^ ZobristCastle[newCastling];
+  castling_ = newCastling;
 
-  ep_ = SQ_NONE;
-  if (m.flag() == Move::DOUBLE_PUSH)
-    ep_ = Square((from + to) / 2);
+  const Square newEp = (m.flag() == Move::DOUBLE_PUSH) ? Square((from + to) / 2) : SQ_NONE;
+  if (ep_ != SQ_NONE)
+    delta ^= ZobristEp[bb::fileOf(ep_)];
+  if (newEp != SQ_NONE)
+    delta ^= ZobristEp[bb::fileOf(newEp)];
+  ep_ = newEp;
 
-  if (typeOf(pc) == PAWN || st.captured != NO_PIECE)
+  delta ^= ZobristSide;
+  delta ^= ZobristPiece[pc][from] ^ ZobristPiece[newToPiece][to];
+  if (captured != NO_PIECE)
+    delta ^= ZobristPiece[captured][capSq == SQ_NONE ? to : capSq];
+  key_ ^= delta;
+  st.keyDelta = delta;
+
+  if (typeOf(pc) == PAWN || captured != NO_PIECE)
     halfmoveClock_ = 0;
   else
     halfmoveClock_++;
@@ -243,6 +299,7 @@ void Position::unmakeMove(Move m) {
   castling_ = st.castling;
   halfmoveClock_ = st.halfmoveClock;
   fullmoveNumber_ = st.fullmoveNumber;
+  key_ ^= st.keyDelta;
 
   if (m.flag() == Move::CASTLE) {
     const Piece king = board_[to];

@@ -18,6 +18,7 @@ public:
   Bitboard occupied() const { return byColor_[WHITE] | byColor_[BLACK]; }
 
   Color sideToMove() const { return stm_; }
+  uint64_t key() const { return key_; }
   bool castlingRight(Color c, bool kingside) const {
     return castling_ & (kingside ? (c == WHITE ? WHITE_OO : BLACK_OO)
                                  : (c == WHITE ? WHITE_OOO : BLACK_OOO));
@@ -62,7 +63,9 @@ private:
     int halfmoveClock;
     int fullmoveNumber;
     Piece captured;
+    uint64_t keyDelta;
   };
   State history_[1024];
   int ply_ = 0;
+  uint64_t key_ = 0;
 };

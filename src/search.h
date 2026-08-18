@@ -6,6 +6,7 @@
 
 #include "move.h"
 #include "position.h"
+#include "tt.h"
 
 struct SearchLimits {
   int depth = 0;        // 0 = unlimited
@@ -25,5 +26,7 @@ struct SearchResult {
 extern std::atomic<bool> g_stop;
 extern std::mutex g_out;
 extern int g_generation;
+extern TranspositionTable g_tt;
 
+void ttClear();
 void searchPosition(Position& pos, const SearchLimits& lim, SearchResult& out);

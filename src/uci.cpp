@@ -102,6 +102,7 @@ void waitForSearch() {
 int main(int argc, char** argv) {
   attacks::init();
   g_pos.setFen(START_FEN);
+  g_tt.resize(32);
   setbuf(stdout, nullptr);
 
   std::ofstream cmdLog;
@@ -131,6 +132,7 @@ int main(int argc, char** argv) {
     } else if (cmd == "ucinewgame") {
       g_stop = true;
       waitForSearch();
+      ttClear();
       g_pos.setFen(START_FEN);
     } else if (cmd == "position") {
       if (g_thread.joinable())
