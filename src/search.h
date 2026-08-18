@@ -29,4 +29,5 @@ extern int g_generation;
 extern TranspositionTable g_tt;
 
 void ttClear();
+void historyClear();
 void searchPosition(Position& pos, const SearchLimits& lim, SearchResult& out);

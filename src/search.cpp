@@ -191,12 +191,36 @@ int orderValue(const Position& pos, Move m) {
   return 100000 + 100 * MG_VALUE[typeOf(victim)] - MG_VALUE[typeOf(pos.pieceOn(m.from()))];
 }
 
-void orderMoves(const Position& pos, MoveList& ml, Move ttMove = Move()) {
+// History heuristic and killer moves for quiet-move ordering.
+// Updated on fail highs in negamax, kept across searches, cleared per game.
+int g_history[COLOR_NB][64][64];
+Move g_killers[2][MAX_PLY];
+
+void orderMoves(const Position& pos, MoveList& ml, Move ttMove, int ply) {
   if (ml.size < 2)
     return;
+  const Color stm = pos.sideToMove();
   int key[256];
-  for (int i = 0; i < ml.size; ++i)
-    key[i] = (ml[i] == ttMove) ? 400000 : orderValue(pos, ml[i]);
+  for (int i = 0; i < ml.size; ++i) {
+    const Move m = ml[i];
+    int v;
+    if (m == ttMove)
+      v = 400000;
+    else if (m.flag() == Move::PROMOTION)
+      v = 100000 + MG_VALUE[m.promotionType()];
+    else if (pos.pieceOn(m.to()) != NO_PIECE)
+      v = 100000 + 100 * MG_VALUE[typeOf(pos.pieceOn(m.to()))] -
+          MG_VALUE[typeOf(pos.pieceOn(m.from()))];
+    else if (m == g_killers[0][ply])
+      v = 90000;
+    else if (m == g_killers[1][ply])
+      v = 80000;
+    else {
+      const int h = g_history[stm][m.from()][m.to()];
+      v = h > 60000 ? 60000 : h;
+    }
+    key[i] = v;
+  }
   for (int i = 1; i < ml.size; ++i) {
     Move m = ml[i];
     const int v = key[i];
@@ -252,7 +276,7 @@ int quiescence(Position& pos, int alpha, int beta, int ply, PV& pv) {
       ml[n++] = m;
   }
   ml.size = n;
-  orderMoves(pos, ml);
+  orderMoves(pos, ml, Move(), ply);
 
   PV bestPv;
   for (int i = 0; i < ml.size; ++i) {
@@ -324,7 +348,7 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
   if (depth <= 0)
     return quiescence(pos, alpha, beta, ply, pv);
 
-  orderMoves(pos, ml, ttMove);
+  orderMoves(pos, ml, ttMove, ply);
 
   int best = -INF;
   PV bestPv;
@@ -342,8 +366,17 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
     }
     if (best > alpha)
       alpha = best;
-    if (alpha >= beta)
+    if (alpha >= beta) {
+      if (pos.pieceOn(ml[i].to()) == NO_PIECE && ml[i].flag() != Move::PROMOTION) {
+        const Color stm = pos.sideToMove();
+        g_history[stm][ml[i].from()][ml[i].to()] += depth * depth;
+        if (g_killers[0][ply] != ml[i]) {
+          g_killers[1][ply] = g_killers[0][ply];
+          g_killers[0][ply] = ml[i];
+        }
+      }
       break;
+    }
   }
   pv = bestPv;
 
@@ -385,7 +418,7 @@ void rootSearch(Position& pos, int maxDepth, int64_t timeLimit, SearchResult& ou
   int bestScore = 0;
 
   for (int d = 1; d <= maxDepth; ++d) {
-    orderMoves(pos, ml);
+    orderMoves(pos, ml, Move(), 0);
     if (d > 1) {
       int idx = 0;
       for (; idx < ml.size; ++idx)
@@ -460,6 +493,12 @@ void rootSearch(Position& pos, int maxDepth, int64_t timeLimit, SearchResult& ou
 }  // namespace
 
 void ttClear() { g_tt.clear(); }
+
+void historyClear() {
+  std::memset(g_history, 0, sizeof(g_history));
+  for (auto& k : g_killers)
+    std::fill(k, k + MAX_PLY, Move());
+}
 
 void searchPosition(Position& pos, const SearchLimits& lim, SearchResult& out) {
   g_nodes = 0;

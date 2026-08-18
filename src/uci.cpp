@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
       g_stop = true;
       waitForSearch();
       ttClear();
+      historyClear();
       g_pos.setFen(START_FEN);
     } else if (cmd == "position") {
       if (g_thread.joinable())
