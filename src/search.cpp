@@ -371,17 +371,24 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
 
   orderMoves(pos, ml, ttMove, ply);
 
+  const bool inCheck = pos.inCheck();
+
   int best = -INF;
   PV bestPv;
   for (int i = 0; i < ml.size; ++i) {
+    const bool quiet = pos.pieceOn(ml[i].to()) == NO_PIECE &&
+                       ml[i].flag() != Move::PROMOTION;
     pos.makeMove(ml[i]);
     PV childPv;
     int s;
     if (i == 0) {
       s = -negamax(pos, depth - 1, -beta, -alpha, ply + 1, childPv);
     } else {
-      s = -negamax(pos, depth - 1, -alpha - 1, -alpha, ply + 1, childPv);
-      if (s > alpha && s < beta)
+      int d = depth - 1;
+      if (depth >= 3 && i >= 2 && quiet && !inCheck && ml[i] != ttMove)
+        d -= 1 + (i >= 4 ? 1 : 0) + (i >= 8 ? 1 : 0);
+      s = -negamax(pos, d, -alpha - 1, -alpha, ply + 1, childPv);
+      if (s > alpha)
         s = -negamax(pos, depth - 1, -beta, -alpha, ply + 1, childPv);
     }
     pos.unmakeMove(ml[i]);
