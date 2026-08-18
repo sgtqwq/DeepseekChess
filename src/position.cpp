@@ -329,3 +329,31 @@ void Position::unmakeMove(Move m) {
 
   stm_ = mover;
 }
+
+void Position::makeNullMove() {
+  State& st = history_[ply_++];
+  st.ep = ep_;
+  st.castling = castling_;
+  st.halfmoveClock = halfmoveClock_;
+  st.fullmoveNumber = fullmoveNumber_;
+  st.captured = NO_PIECE;
+
+  uint64_t delta = ZobristSide;
+  if (ep_ != SQ_NONE) {
+    delta ^= ZobristEp[bb::fileOf(ep_)];
+    ep_ = SQ_NONE;
+  }
+  key_ ^= delta;
+  st.keyDelta = delta;
+  stm_ = opposite(stm_);
+}
+
+void Position::unmakeNullMove() {
+  State& st = history_[--ply_];
+  ep_ = st.ep;
+  castling_ = st.castling;
+  halfmoveClock_ = st.halfmoveClock;
+  fullmoveNumber_ = st.fullmoveNumber;
+  key_ ^= st.keyDelta;
+  stm_ = opposite(stm_);
+}

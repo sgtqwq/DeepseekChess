@@ -43,6 +43,10 @@ public:
   void makeMove(Move m);
   void unmakeMove(Move m);
 
+  // Null move: pass the turn without touching the board (search only).
+  void makeNullMove();
+  void unmakeNullMove();
+
 private:
   void addPiece(Square s, Piece p);
   void removePiece(Square s, Piece p);

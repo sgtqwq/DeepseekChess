@@ -340,6 +340,27 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
     }
   }
 
+  // Null move pruning: if we're already clearly above beta and not in a
+  // pawn-only endgame, verify by passing the turn instead of searching.
+  if (depth >= 3 && !pos.inCheck()) {
+    const Bitboard nonPawn =
+        (pos.pieces(KNIGHT) | pos.pieces(BISHOP) | pos.pieces(ROOK) |
+         pos.pieces(QUEEN)) &
+        pos.pieces(pos.sideToMove());
+    if (nonPawn && evaluate(pos) >= beta) {
+      pos.makeNullMove();
+      PV childPv;
+      const int s = -negamax(pos, depth - 3, -beta, -beta + 1, ply + 1, childPv);
+      pos.unmakeNullMove();
+      if (s >= beta) {
+        int adj = s;
+        if (adj >= MATE - MAX_PLY)
+          adj = beta;
+        return adj;
+      }
+    }
+  }
+
   MoveList ml;
   generateLegalMoves(pos, ml);
   if (ml.size == 0)
@@ -355,7 +376,14 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
   for (int i = 0; i < ml.size; ++i) {
     pos.makeMove(ml[i]);
     PV childPv;
-    const int s = -negamax(pos, depth - 1, -beta, -alpha, ply + 1, childPv);
+    int s;
+    if (i == 0) {
+      s = -negamax(pos, depth - 1, -beta, -alpha, ply + 1, childPv);
+    } else {
+      s = -negamax(pos, depth - 1, -alpha - 1, -alpha, ply + 1, childPv);
+      if (s > alpha && s < beta)
+        s = -negamax(pos, depth - 1, -beta, -alpha, ply + 1, childPv);
+    }
     pos.unmakeMove(ml[i]);
 
     if (s > best) {
