@@ -175,6 +175,67 @@ int evaluate(const Position& pos) {
   }
   if (phase > 24)
     phase = 24;
+
+  // Bishop pair.
+  for (int c = WHITE; c <= BLACK; ++c)
+    if (bb::popcount(pos.pieces(BISHOP, Color(c))) >= 2) {
+      mg[c] += 30;
+      eg[c] += 45;
+    }
+
+  // Passed pawns: no enemy pawn on the same or adjacent files ahead.
+  for (int c = WHITE; c <= BLACK; ++c) {
+    Bitboard pawns = pos.pieces(PAWN, Color(c));
+    while (pawns) {
+      const Square s = bb::popLsb(pawns);
+      const int f = bb::fileOf(s);
+      const int dist = c == WHITE ? 7 - bb::rankOf(s) : bb::rankOf(s);
+      const Bitboard files = bb::fileBB(f) | (f > 0 ? bb::fileBB(f - 1) : 0) |
+                             (f < 7 ? bb::fileBB(f + 1) : 0);
+      Bitboard ahead = 0;
+      for (int r = bb::rankOf(s) + (c == WHITE ? 1 : -1);
+           c == WHITE ? r <= 7 : r >= 0; r += (c == WHITE ? 1 : -1))
+        ahead |= bb::rankBB(r);
+      if (!(pos.pieces(PAWN, opposite(Color(c))) & files & ahead)) {
+        static constexpr int PASSED_MG[7] = {0, 130, 90, 60, 40, 25, 15};
+        static constexpr int PASSED_EG[7] = {0, 340, 240, 160, 100, 60, 35};
+        mg[c] += PASSED_MG[dist];
+        eg[c] += PASSED_EG[dist];
+      }
+    }
+  }
+
+  // King safety (middlegame only): pawn shield in front of the king plus
+  // tropism of the enemy pieces toward the king.
+  for (int c = WHITE; c <= BLACK; ++c) {
+    const Square ksq = pos.kingSquare(Color(c));
+    if (ksq == SQ_NONE)
+      continue;
+    const int f = bb::fileOf(ksq), r = bb::rankOf(ksq);
+    const int dir = c == WHITE ? 1 : -1;
+    const Bitboard shieldFiles = bb::fileBB(f) | (f > 0 ? bb::fileBB(f - 1) : 0) |
+                                 (f < 7 ? bb::fileBB(f + 1) : 0);
+    Bitboard shield = 0;
+    const int r1 = r + dir, r2 = r + 2 * dir;
+    if (r1 >= 0 && r1 <= 7)
+      shield |= bb::rankBB(r1);
+    if (r2 >= 0 && r2 <= 7)
+      shield |= bb::rankBB(r2);
+    mg[c] += 15 * bb::popcount(pos.pieces(PAWN, Color(c)) & shieldFiles & shield);
+
+    static constexpr int TROPISM_W[PIECE_TYPE_NB] = {0, 0, 4, 3, 4, 6, 0};
+    for (int t = KNIGHT; t <= QUEEN; ++t) {
+      Bitboard b = pos.pieces(PieceType(t), opposite(Color(c)));
+      while (b) {
+        const Square s = bb::popLsb(b);
+        const int d = std::abs(bb::fileOf(s) - f) + std::abs(bb::rankOf(s) - r);
+        const int v = 14 - 2 * d;
+        if (v > 0)
+          mg[c] += v * TROPISM_W[t];
+      }
+    }
+  }
+
   const int score =
       ((mg[WHITE] - mg[BLACK]) * phase + (eg[WHITE] - eg[BLACK]) * (24 - phase)) / 24;
   const int stmScore = pos.sideToMove() == WHITE ? score : -score;
