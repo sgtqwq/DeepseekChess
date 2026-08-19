@@ -19,7 +19,8 @@ namespace {
 
 int64_t g_nodes = 0;
 int64_t g_startMs = 0;
-int64_t g_timeLimitMs = 0;
+int64_t g_timeLimitMs = 0;  // soft limit: stop between iterations
+int64_t g_maxLimitMs = 0;   // hard limit: stop inside the search
 int64_t g_lastInfoMs = 0;
 
 int64_t nowMs() {
@@ -307,8 +308,8 @@ int quiescence(Position& pos, int alpha, int beta, int ply, PV& pv) {
   pv.len = 0;
   if (g_stop.load(std::memory_order_relaxed))
     return 0;
-  if ((++g_nodes & 1023) == 0 && g_timeLimitMs > 0 &&
-      nowMs() - g_startMs >= g_timeLimitMs) {
+  if ((++g_nodes & 1023) == 0 && g_maxLimitMs > 0 &&
+      nowMs() - g_startMs >= g_maxLimitMs) {
     g_stop.store(true, std::memory_order_relaxed);
     return 0;
   }
@@ -365,8 +366,8 @@ int negamax(Position& pos, int depth, int alpha, int beta, int ply, PV& pv) {
   pv.len = 0;
   if (g_stop.load(std::memory_order_relaxed))
     return 0;
-  if ((++g_nodes & 1023) == 0 && g_timeLimitMs > 0 &&
-      nowMs() - g_startMs >= g_timeLimitMs) {
+  if ((++g_nodes & 1023) == 0 && g_maxLimitMs > 0 &&
+      nowMs() - g_startMs >= g_maxLimitMs) {
     g_stop.store(true, std::memory_order_relaxed);
     return 0;
   }
@@ -602,14 +603,25 @@ void searchPosition(Position& pos, const SearchLimits& lim, SearchResult& out) {
   g_lastInfoMs = 0;
 
   const int maxDepth = lim.depth > 0 ? lim.depth : MAX_PLY;
-  g_timeLimitMs = 0;
+  g_timeLimitMs = g_maxLimitMs = 0;
   if (!lim.infinite) {
-    if (lim.movetime > 0)
-      g_timeLimitMs = lim.movetime;
-    else if (lim.wtime > 0 || lim.btime > 0) {
+    if (lim.movetime > 0) {
+      g_timeLimitMs = g_maxLimitMs = lim.movetime;
+    } else if (lim.wtime > 0 || lim.btime > 0) {
       const int64_t t = pos.sideToMove() == WHITE ? lim.wtime : lim.btime;
       const int64_t inc = pos.sideToMove() == WHITE ? lim.winc : lim.binc;
-      g_timeLimitMs = t / 40 + inc;
+      // Budget as if ~50 moves remain, counting the increment income.
+      const int64_t timeLeft = t + 50 * (inc > 6 ? inc - 6 : 0);
+      int64_t optimal = timeLeft * 22 / 1000;
+      if (optimal > t * 20 / 100)
+        optimal = t * 20 / 100;
+      int64_t maxUsage = 5 * optimal;
+      if (maxUsage > t * 80 / 100)
+        maxUsage = t * 80 / 100;
+      if (maxUsage < 20)
+        maxUsage = 20;
+      g_timeLimitMs = optimal;
+      g_maxLimitMs = maxUsage;
     }
   }
 
